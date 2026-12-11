@@ -4,8 +4,8 @@
 
   SYNTEC post processor configuration.
 
-  $Revision: 44241 dfc999302e8789d1e445cafcc2556fa68b2d5722 $
-  $Date: 2026-09-02 11:49:45 $
+  $Revision: 44253 c75fa1fe1472296a5923010fb8f51b04f8567aed $
+  $Date: 2026-12-02 11:18:22 $
 
   FORKID {18F70A54-37DF-4F79-9BF0-3BBDC2B4FF72}
 */
@@ -1148,14 +1148,20 @@ function forceAny() {
 /**
   Writes the specified block.
 */
+var _sequenceNumberPrefix;
+var _writeBlockSuffix;
+var _supportsOptionalBlocks;
 function writeBlock() {
   var text = formatWords(arguments);
   if (!text) {
     return;
   }
-  var prefix = getSetting("sequenceNumberPrefix", "N");
-  var suffix = getSetting("writeBlockSuffix", "");
-  if ((optionalSection || skipBlocks) && !getSetting("supportsOptionalBlocks", true)) {
+  if (_sequenceNumberPrefix == undefined) {
+    _sequenceNumberPrefix = getSetting("sequenceNumberPrefix", "N");
+    _writeBlockSuffix = getSetting("writeBlockSuffix", "");
+    _supportsOptionalBlocks = getSetting("supportsOptionalBlocks", true);
+  }
+  if ((optionalSection || skipBlocks) && !_supportsOptionalBlocks) {
     error(localize("Optional blocks are not supported by this post."));
   }
   if (getProperty("showSequenceNumbers") == "true") {
@@ -1163,16 +1169,16 @@ function writeBlock() {
       sequenceNumber = getProperty("sequenceNumberStart");
     }
     if (optionalSection || skipBlocks) {
-      writeWords2("/", prefix + sequenceNumber, text + suffix);
+      writeWords2("/", _sequenceNumberPrefix + sequenceNumber, text + _writeBlockSuffix);
     } else {
-      writeWords2(prefix + sequenceNumber, text + suffix);
+      writeWords2(_sequenceNumberPrefix + sequenceNumber, text + _writeBlockSuffix);
     }
     sequenceNumber += getProperty("sequenceNumberIncrement");
   } else {
     if (optionalSection || skipBlocks) {
-      writeWords2("/", text + suffix);
+      writeWords2("/", text + _writeBlockSuffix);
     } else {
-      writeWords(text + suffix);
+      writeWords(text + _writeBlockSuffix);
     }
   }
 }
@@ -1308,26 +1314,30 @@ function forceModals() {
 
 /** Helper function to be able to use a default value for settings which do not exist. */
 function getSetting(setting, defaultValue) {
-  var result = defaultValue;
-  var keys = setting.split(".");
   var obj = settings;
-  for (var i in keys) {
-    if (obj[keys[i]] != undefined) { // setting does exist
-      result = obj[keys[i]];
-      if (typeof [keys[i]] === "object") {
+  if (setting.indexOf(".") == -1) {
+    if (obj[setting] != undefined) {
+      return obj[setting];
+    }
+  } else {
+    var keys = setting.split(".");
+    for (var i = 0; i < keys.length; ++i) {
+      if (obj !== null && obj !== undefined && obj[keys[i]] !== undefined) {
         obj = obj[keys[i]];
-        continue;
-      }
-    } else { // setting does not exist, use default value
-      if (defaultValue != undefined) {
-        result = defaultValue;
       } else {
-        error("Setting '" + keys[i] + "' has no default value and/or does not exist.");
-        return undefined;
+        obj = undefined;
+        break;
       }
     }
+    if (obj !== undefined) {
+      return obj;
+    }
   }
-  return result;
+  if (defaultValue !== undefined) {
+    return defaultValue;
+  }
+  error(subst(localize("Setting '%1' has no default value and/or does not exist."), setting));
+  return undefined;
 }
 
 function getForwardDirection(_section) {
@@ -2746,8 +2756,8 @@ function setWorkPlane(abc) {
     if (getSetting("retract.homeXY.onIndexing", false)) {
       writeRetract(settings.retract.homeXY.onIndexing);
     }
-    if (typeof cancelLengthCompensation == "function") {
-      cancelLengthCompensation(); // cancel tool lenght compensation / TCP prior to output TWP
+    if (typeof setTCP == "function") {
+      setTCP(false); // cancel TCP prior to output TWP
     }
     if (settings.workPlaneMethod.useTiltedWorkplane) {
       onCommand(COMMAND_UNLOCK_MULTI_AXIS);
@@ -2856,8 +2866,8 @@ function writeInitialPositioning(position, isRequired, codes1, codes2) {
   forceModals(gMotionModal);
   writeStartBlocks(isRequired, function() {
     var modalCodes = formatWords(gAbsIncModal.format(90), gPlaneModal.format(17));
-    if (typeof cancelLengthCompensation == "function") {
-      cancelLengthCompensation(!isRequired); // cancel tool length compensation prior to enabling it, required when switching G43/G43.4 modes
+    if (typeof setTCP == "function") {
+      setTCP(false); // cancel TCP, required when switching G43/G43.4 modes
     }
 
     if (machineConfiguration.isHeadConfiguration()) { // head/head head/table kinematics
@@ -2916,7 +2926,7 @@ function writeInitialPositioning(position, isRequired, codes1, codes2) {
         var W = machineConfiguration.isMultiAxisConfiguration() ? machineConfiguration.getOrientation(getCurrentDirection()) :
           Matrix.getOrientationFromDirection(getCurrentDirection());
         var prePosition = W.getTransposed().multiply(position);
-        var angles = W.getEuler2(settings.workPlaneMethod.eulerConvention);
+        var angles = settings.workPlaneMethod.eulerConvention != undefined ? W.getEuler2(settings.workPlaneMethod.eulerConvention) : getCurrentDirection();
         setWorkPlane(angles);
         writeBlock(modalCodes, gMotionModal.format(motionCode.multi), xOutput.format(prePosition.x), yOutput.format(prePosition.y), feed, additionalCodes);
         machineSimulation({x:prePosition.x, y:prePosition.y});
@@ -2994,7 +3004,9 @@ function setTCP(_tcp, force) {
   if (!force && state.tcpIsActive === _tcp) {
     return;
   }
-  cancelLengthCompensation();
+  if (typeof cancelLengthCompensation == "function") {
+    cancelLengthCompensation();
+  }
   if (_tcp) {
     var hOffset = getSetting("outputToolLengthOffset", true) ? hFormat.format(tool.lengthOffset) : "";
     writeBlock(getLengthCompCode(force), hOffset);
